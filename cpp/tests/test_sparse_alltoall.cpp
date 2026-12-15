@@ -259,7 +259,8 @@ TEST_F(SparseAlltoallTest, inserts_disk_backed_data) {
     auto const& comm = GlobalEnvironment->comm_;
     auto [srcs, dsts] = ring_peers(comm);
     TempDir temp_dir;
-    auto disk_br = create_br(temp_dir.path());
+    auto disk_br =
+        create_br(temp_dir.path(), std::nullopt, rapidsmpf::AllowOverbooking::YES, 4);
     rapidsmpf::coll::SparseAlltoall exchange(comm, 0, disk_br.get(), srcs, dsts);
 
     if (!dsts.empty()) {
@@ -751,20 +752,20 @@ TEST_F(SparseAlltoallTest, reservation_context_is_recorded) {
     EXPECT_EQ(spilled_bytes, n_messages * sizeof(int));
 }
 
-TEST_F(SparseAlltoallTest, forces_receive_allocations_without_memory) {
+// With no device or host memory left, received payloads go to disk through the receive
+// staging pool, instead of overbooking memory.
+TEST_F(SparseAlltoallTest, receives_to_disk_without_memory) {
     auto const& comm = GlobalEnvironment->comm_;
     auto [srcs, dsts] = ring_peers(comm);
-    // No device or host memory is available, so every receive allocation has to wait
-    // for the timeout and is then forced by overbooking host memory.
-    auto full_br = rapidsmpf::BufferResource::create(
-        rmm::mr::cuda_memory_resource{},
-        rapidsmpf::PinnedMemoryDisabled,
-        {{rapidsmpf::MemoryType::DEVICE, 0}, {rapidsmpf::MemoryType::HOST, 0}},
-        std::nullopt,
-        std::make_shared<rapidsmpf::StreamPool>(1),
-        rapidsmpf::Statistics::disabled(),
-        std::nullopt,
-        std::chrono::milliseconds{1}
+    TempDir temp_dir;
+    auto full_br =
+        create_br(temp_dir.path(), std::nullopt, rapidsmpf::AllowOverbooking::YES, 4);
+    // The staging pools are reserved first, then no device or host memory is left.
+    full_br->set_memory_limit(rapidsmpf::MemoryType::DEVICE, 0);
+    full_br->set_memory_limit(
+        rapidsmpf::MemoryType::HOST,
+        full_br->memory_limit(rapidsmpf::MemoryType::HOST)
+            - full_br->memory_available(rapidsmpf::MemoryType::HOST)
     );
     rapidsmpf::coll::SparseAlltoall exchange(comm, 0, full_br.get(), srcs, dsts);
     if (!dsts.empty()) {
@@ -787,9 +788,18 @@ TEST_F(SparseAlltoallTest, forces_receive_allocations_without_memory) {
         auto received = exchange.extract(srcs.front());
         ASSERT_EQ(received.size(), 3);
         for (int i = 0; i < 3; ++i) {
-            EXPECT_EQ(received[i].data->mem_type(), rapidsmpf::MemoryType::HOST);
+            EXPECT_EQ(received[i].data->mem_type(), rapidsmpf::MemoryType::DISK);
             EXPECT_EQ(decode_metadata(received[i]), srcs.front() * 10 + i);
-            EXPECT_EQ(decode_payload(received[i]), srcs.front() * 100 + i);
+            auto res = br->reserve(
+                rapidsmpf::MemoryType::HOST,
+                received[i].data->size,
+                rapidsmpf::AllowOverbooking::YES
+            );
+            auto on_host = br->move(std::move(received[i].data), res.first);
+            on_host->stream().sync();
+            int value{-1};
+            std::memcpy(&value, on_host->data(), sizeof(value));
+            EXPECT_EQ(value, srcs.front() * 100 + i);
         }
     }
 }

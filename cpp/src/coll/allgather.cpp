@@ -170,17 +170,12 @@ AllGather::AllGather(
         peers.insert((comm_->rank() + 1) % comm_->nranks());
         peers.insert((comm_->rank() + comm_->nranks() - 1) % comm_->nranks());
     }
-    // Received chunks are forwarded, so forced receives are not moved to disk.
     exchange_ = std::make_unique<communicator::RoutedMetadataPayloadExchange>(
         comm_,
         op_id,
         std::vector<Rank>(peers.begin(), peers.end()),
-        communicator::RoutedMetadataPayloadExchange::ReceiveBufferPolicy{
-            .allocate = communicator::HeadroomRequestingAllocator{reservation_context}
-        },
-        br_->memory_reserve_timeout(),
-        br_,
-        reservation_context
+        communicator::FirstFitAllocator{reservation_context},
+        br_
     );
     spill_function_id_ = br_->spill_manager().add_spill_function(
         [this](

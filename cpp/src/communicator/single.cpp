@@ -37,6 +37,20 @@ std::unique_ptr<Communicator::Future> Single::recv(Rank, Tag, std::unique_ptr<Bu
     RAPIDSMPF_FAIL("Unexpected recv from self", std::runtime_error);
 }
 
+std::unique_ptr<Communicator::Future> Single::send_range(
+    std::byte const*, std::size_t, std::shared_ptr<void const>, Rank, Tag
+) {
+    throw_if_aborted();
+    RAPIDSMPF_FAIL("Unexpected send to self", std::runtime_error);
+}
+
+std::unique_ptr<Communicator::Future> Single::recv_range(
+    Rank, Tag, std::byte*, std::size_t, std::shared_ptr<void const>
+) {
+    throw_if_aborted();
+    RAPIDSMPF_FAIL("Unexpected recv from self", std::runtime_error);
+}
+
 std::unique_ptr<Communicator::Future> Single::recv_sync_host_data(
     Rank, Tag, std::unique_ptr<std::vector<std::uint8_t>>
 ) {

@@ -3,14 +3,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-#include <chrono>
 #include <cstdint>
-#include <vector>
+#include <utility>
 
 #include <rapidsmpf/communicator/metadata_payload_exchange/core.hpp>
 #include <rapidsmpf/error.hpp>
-#include <rapidsmpf/memory/spill_events.hpp>
-#include <rapidsmpf/utils/misc.hpp>
+#include <rapidsmpf/utils/string.hpp>
 
 namespace rapidsmpf::communicator {
 
@@ -42,74 +40,20 @@ void MetadataPayloadExchange::Message::set_data(std::unique_ptr<Buffer> buffer) 
     data_ = std::move(buffer);
 }
 
-HeadroomRequestingAllocator::HeadroomRequestingAllocator(
-    ReservationContext reservation_context
-)
+FirstFitAllocator::FirstFitAllocator(ReservationContext reservation_context)
     : reservation_context_{reservation_context} {}
 
-std::unique_ptr<Buffer> HeadroomRequestingAllocator::operator()(
-    BufferResource* br, std::size_t size, MetadataPayloadExchange::AllocationMode mode
-) {
-    auto res = br->try_reserve(size, ADDRESSABLE_MEMORY_TYPES, reservation_context_);
-    if (!res.has_value()) {
-        if (mode == MetadataPayloadExchange::AllocationMode::MAY_FAIL) {
-            if (requester_.request(
-                    br->spill_manager(),
-                    safe_cast<std::int64_t>(size),
-                    ADDRESSABLE_MEMORY_TYPES,
-                    reservation_context_
-                ))
-            {
-                br->statistics()->add_stat("receive-headroom-requests", 1);
-            }
-            return nullptr;
-        }
-        RAPIDSMPF_EXPECTS(
-            br->allow_overbooking_by_default() == AllowOverbooking::YES,
-            "receive buffer allocation made no progress within the allocation timeout "
-            "and overbooking is not allowed",
-            std::runtime_error
-        );
-        // Fall back to overbooking host memory as a last resort.
-        res = br->reserve(
-                    MemoryType::HOST, size, AllowOverbooking::YES, reservation_context_
-        )
-                  .first;
-    }
-    requester_.reset();
-    return br->make_buffer(br->stream_pool()->get_stream(), std::move(*res));
-}
-
-MoveForcedReceiveToDisk::MoveForcedReceiveToDisk(ReservationContext reservation_context)
-    : reservation_context_{reservation_context} {}
-
-std::unique_ptr<Buffer> MoveForcedReceiveToDisk::operator()(
-    BufferResource* br, std::unique_ptr<Buffer>&& buffer
+std::unique_ptr<Buffer> FirstFitAllocator::operator()(
+    BufferResource* br, std::size_t size
 ) const {
-    if (br->disk_resource() == nullptr) {
-        return std::move(buffer);
-    }
-    auto const size = buffer->size;
-    auto reservation = br->try_reserve(size, MemoryType::DISK, reservation_context_);
-    if (!reservation.has_value()) {
-        return std::move(buffer);
-    }
-    // `move()` only consumes `buffer` on success, so it is left intact if the move
-    // throws.
-    auto const source = buffer->mem_type();
-    auto const start = std::chrono::steady_clock::now();
-    auto ret = br->move(std::move(buffer), *reservation);
-    if (source != MemoryType::DISK) {
-        SpillRecorder{*br, {.reason = SpillReason::FORCED_RECEIVE}}.record({
-            .owner = reservation_context_,
-            .source_type = source,
-            .destination_type = MemoryType::DISK,
-            .bytes = size,
-            .start = start,
-        });
-    }
-    br->statistics()->add_bytes_stat("metadata-payload-exchange-moved-to-disk", size);
-    return ret;
+    // `try_reserve()` skips memory types the buffer resource can't reserve.
+    auto res = br->try_reserve(size, MEMORY_TYPES, reservation_context_);
+    RAPIDSMPF_EXPECTS(
+        res.has_value(),
+        "no memory type has room for a receive buffer of " + format_nbytes(size),
+        rapidsmpf::reservation_error
+    );
+    return br->make_buffer(br->stream_pool()->get_stream(), std::move(*res));
 }
 
 }  // namespace rapidsmpf::communicator

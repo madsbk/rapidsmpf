@@ -32,68 +32,18 @@ namespace rapidsmpf::communicator {
 class MetadataPayloadExchange {
   public:
     /**
-     * @brief Whether a receive buffer allocation may fail.
-     *
-     * See `AllocateBufferFn`.
-     */
-    enum class AllocationMode : bool {
-        MAY_FAIL,  ///< The allocator may return `nullptr` if memory is not available now.
-        MUST_SUCCEED,  ///< The allocator must return a buffer or throw.
-    };
-
-    /**
      * @brief Function allocating a receive buffer of the given size.
      *
-     * The exchange calls it with its own buffer resource.
-     *
-     * With `AllocationMode::MAY_FAIL`, it may return `nullptr` if memory is not available
-     * right now. With `AllocationMode::MUST_SUCCEED`, it must return a buffer, for
-     * example by overbooking memory, or throw if its policy does not allow forcing an
-     * allocation. Throwing is a fatal, unrecoverable error, so only throw as the very
-     * last resort.
+     * The exchange calls it with its own buffer resource, on the thread calling
+     * `progress()`. It must not block, spill or overbook memory. It returns a buffer in
+     * any memory type, including `DISK`, or `nullptr` to mean "not now": the message
+     * keeps its place and the allocation is retried on later calls to `progress()`.
+     * Nothing forces it, so an allocator that keeps returning `nullptr` stalls the
+     * messages from that peer. Throwing is a fatal, unrecoverable error for the
+     * exchange.
      */
-    using AllocateBufferFn = std::function<
-        std::unique_ptr<Buffer>(BufferResource*, std::size_t, AllocationMode)>;
-
-    /**
-     * @brief Function called with the received payload of a message whose receive
-     * buffer was forced, before the message is delivered.
-     *
-     * The exchange calls it with its own buffer resource and the received payload, and
-     * delivers the returned payload, which must not be `nullptr`. It may return the
-     * payload unchanged or replace it, for example with the payload moved to another
-     * memory type. It consumes `buffer` only on success: if it throws, `buffer` must be
-     * left intact. This is reserved for a later fallback, the exchange doesn't use it
-     * yet: throwing is a fatal, unrecoverable error for the exchange, and the buffer is
-     * destroyed during unwinding.
-     */
-    using OnForcedReceiveFn = std::function<
-        std::unique_ptr<Buffer>(BufferResource* br, std::unique_ptr<Buffer>&& buffer)>;
-
-    /**
-     * @brief How an exchange allocates receive buffers and handles forced receives.
-     *
-     * A receive buffer is forced when it is allocated with
-     * `AllocationMode::MUST_SUCCEED`, which may overbook memory.
-     *
-     * A policy is meant for a single exchange. Its functions may keep state, for example
-     * `HeadroomRequestingAllocator`, so don't share a policy, or copies of it, between
-     * exchanges.
-     */
-    struct ReceiveBufferPolicy {
-        /**
-         * @brief Allocates receive buffers, see `AllocateBufferFn`. Must not be empty.
-         */
-        AllocateBufferFn allocate;
-
-        /**
-         * @brief Optional function called with the received payload of a message whose
-         * receive buffer was forced, see `OnForcedReceiveFn`.
-         *
-         * If empty, the payload is delivered in the forced receive buffer.
-         */
-        OnForcedReceiveFn on_forced_receive{};
-    };
+    using AllocateBufferFn =
+        std::function<std::unique_ptr<Buffer>(BufferResource*, std::size_t)>;
 
     /**
      * @brief What happens to an outgoing message once it has been sent.
@@ -315,87 +265,35 @@ class MetadataPayloadExchange {
 };
 
 /**
- * @brief The receive buffer allocator of a `RoutedMetadataPayloadExchange`.
+ * @brief The default receive buffer allocator of a `RoutedMetadataPayloadExchange`.
  *
- * See `MetadataPayloadExchange::AllocateBufferFn`. Reserves memory in
- * `ADDRESSABLE_MEMORY_TYPES`, in order of preference, without overbooking. If nothing
- * fits:
- * - With `AllocationMode::MAY_FAIL`, it returns `nullptr`.
- * - With `AllocationMode::MUST_SUCCEED`, it overbooks host memory if
- *   `allow_overbooking_by_default()` of `br` allows it, and otherwise throws
- *   `std::runtime_error`, which is a fatal, unrecoverable error for the exchange.
- *
- * When a `MAY_FAIL` allocation fails, it asks the periodic spill thread for room in
- * `ADDRESSABLE_MEMORY_TYPES` with a `SpillManager::HeadroomRequester`, so that a later
- * attempt succeeds before the timeout forces a message, and starts over after an
- * allocation succeeds. Never blocks and never spills on the calling thread.
- *
- * Keeps the state of its requests, so each exchange needs its own instance, which must
- * always allocate from the same buffer resource. Not thread-safe: an exchange calls its
- * allocator from one thread at a time.
+ * See `MetadataPayloadExchange::AllocateBufferFn`. Reserves memory in the first memory
+ * type with room right now, in order of preference (`MEMORY_TYPES`), including `DISK`,
+ * without overbooking and without asking the spill manager for room. The exchange fills
+ * a buffer the route can't write into, such as one on disk, through its receive staging
+ * pool. Never returns `nullptr`.
  */
-class HeadroomRequestingAllocator {
+class FirstFitAllocator {
   public:
     /**
      * @brief Construct an allocator.
      *
      * @param reservation_context Opaque telemetry attribution token attached to the
-     * memory reservations, and the trigger of spills made for its headroom requests.
+     * memory reservations.
      */
-    explicit HeadroomRequestingAllocator(ReservationContext reservation_context = {});
+    explicit FirstFitAllocator(ReservationContext reservation_context = {});
 
     /**
      * @brief Allocate a receive buffer, see `MetadataPayloadExchange::AllocateBufferFn`.
      *
      * @param br The buffer resource to allocate from.
      * @param size The size of the buffer in bytes.
-     * @param mode Whether the allocation may fail.
-     * @return The buffer, or `nullptr` if @p mode allows failing and nothing fits.
+     * @return The buffer.
      *
-     * @throws std::runtime_error If the allocation must succeed, nothing fits, and
-     * overbooking is not allowed.
+     * @throws rapidsmpf::reservation_error If no memory type has room for @p size bytes.
      */
     [[nodiscard]] std::unique_ptr<Buffer> operator()(
-        BufferResource* br, std::size_t size, MetadataPayloadExchange::AllocationMode mode
-    );
-
-  private:
-    ReservationContext reservation_context_;
-    SpillManager::HeadroomRequester requester_;
-};
-
-/**
- * @brief A forced-receive function of a `RoutedMetadataPayloadExchange` that moves the
- * payload to disk.
- *
- * See `MetadataPayloadExchange::OnForcedReceiveFn`. Moves the
- * payload of a message whose receive buffer was forced to disk, which frees the forced,
- * possibly overbooked, memory. The move blocks until the payload is written. Records
- * the moved bytes in the `metadata-payload-exchange-moved-to-disk` statistic of `br`.
- *
- * The payload is returned unchanged if `br` has no disk resource or if no disk space
- * can be reserved. If the move throws, the payload is left intact.
- */
-class MoveForcedReceiveToDisk {
-  public:
-    /**
-     * @brief Construct a forced-receive function.
-     *
-     * @param reservation_context Opaque telemetry attribution token attached to the disk
-     * reservations.
-     */
-    explicit MoveForcedReceiveToDisk(ReservationContext reservation_context = {});
-
-    /**
-     * @brief Move a forced payload to disk, if possible, see
-     * `MetadataPayloadExchange::OnForcedReceiveFn`.
-     *
-     * @param br The buffer resource of the exchange.
-     * @param buffer The received payload. Only consumed if it is moved to disk.
-     * @return The on-disk payload if it was moved, otherwise @p buffer unchanged.
-     */
-    [[nodiscard]] std::unique_ptr<Buffer> operator()(
-        BufferResource* br, std::unique_ptr<Buffer>&& buffer
+        BufferResource* br, std::size_t size
     ) const;
 
   private:

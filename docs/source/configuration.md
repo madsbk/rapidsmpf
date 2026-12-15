@@ -81,14 +81,10 @@ rapidsmpf::config::Options options{rapidsmpf::config::get_environment_variables(
     enabled, nothing is spilled on behalf of the request, so a workload that does not
     spill sees the timeout unchanged.
 
-    The shuffler uses the same timeout for receive buffers. When no incoming
-    payload could get a buffer for this long, the shuffler allocates one in host
-    memory, even beyond the host memory limit, if `allow_overbooking_by_default`
-    allows it, and fails with an error otherwise. Only one payload is forced per
-    timeout, so under sustained memory pressure N waiting payloads take about N
-    timeouts to get their buffers. Receive buffers only have to wait when host
-    memory is limited too (see `spill_host_limit`), since otherwise they always fit
-    in host memory.
+    Receive buffers of the shuffler and the other collectives don't use this timeout.
+    A received payload goes into the first memory type with room, including disk
+    (see `disk_spill_dir`), without overbooking. If no memory type has room, the
+    collective fails with an error.
 
 - **`memory_reserve_spill_on_timeout`**
   - **Environment Variable**: `RAPIDSMPF_MEMORY_RESERVE_SPILL_ON_TIMEOUT`
@@ -121,12 +117,12 @@ rapidsmpf::config::Options options{rapidsmpf::config::get_environment_variables(
   - **Environment Variable**: `RAPIDSMPF_ALLOW_OVERBOOKING_BY_DEFAULT`
   - **Default**: `true`
   - **Description**: Controls the default overbooking behavior for *high-level*
-    memory reservation APIs, such as `reserve_memory()`, and for receive buffers
-    in the shuffler.
+    memory reservation APIs, such as `reserve_memory()`. Receive buffers of the
+    collectives never overbook, see `memory_reserve_timeout`.
 
-    When enabled, high-level memory reservation requests and shuffler receives
-    may overbook memory after the global `memory_reserve_timeout` expires,
-    allowing forward progress under memory pressure.
+    When enabled, high-level memory reservation requests may overbook memory after
+    the global `memory_reserve_timeout` expires, allowing forward progress under
+    memory pressure.
 
     When disabled, they fail with an error if no progress is possible within
     the timeout.
@@ -155,6 +151,26 @@ rapidsmpf::config::Options options{rapidsmpf::config::get_environment_variables(
     many are held, further events of either direction are dropped and counted in
     the batch's `dropped_spill_event_count`, until the next drain frees space.
     Must not be negative; `0` drops every spill and unspill event.
+
+- **`staging_chunk_size`**
+  - **Environment Variable**: `RAPIDSMPF_STAGING_CHUNK_SIZE`
+  - **Default**: `16MiB`
+  - **Description**: The size of a staging chunk, and of each buffer of the staging
+    pools. The collectives send a payload of up to this size right away. A larger
+    payload, or one on disk, waits until the receiver is ready, and a payload that
+    one side can't hand to the network directly, for example one on disk, moves in
+    chunks of this size through the staging pools. All ranks must use the same
+    value. Accepts byte sizes such as `16MiB`.
+
+- **`staging_pool_buffers`**
+  - **Environment Variable**: `RAPIDSMPF_STAGING_POOL_BUFFERS`
+  - **Default**: `4`
+  - **Description**: The number of buffers in each of the two staging pools, one for
+    sending and one for receiving. Their memory, twice this value times
+    `staging_chunk_size`, is reserved in pinned host memory if `pinned_memory` is
+    enabled, and in host memory otherwise, when the buffer resource is created, and
+    creating it fails if that memory isn't available. `0` disables the staging pools,
+    and then sending or receiving a payload that needs staging fails.
 
 - **`pinned_memory`**
   - **Environment Variable**: `RAPIDSMPF_PINNED_MEMORY`
@@ -218,11 +234,6 @@ rapidsmpf::config::Options options{rapidsmpf::config::get_environment_variables(
     pinned host and host). The value of `periodic_spill_check` specifies the pause
     between checks and supports time units, e.g. `us` or `ms`. If no unit is
     specified, seconds are assumed. Use `"disabled"` to disable periodic spill checks.
-
-    The thread also spills to make room for received messages that do not fit
-    (`receive-headroom-requests` in the statistics). With periodic spill checks
-    disabled, nothing spills for them, and a message that does not fit waits until an
-    allocation succeeds or the allocation timeout forces it.
 
 - **`disk_spill_dir`**
   - **Environment Variable**: `RAPIDSMPF_DISK_SPILL_DIR`

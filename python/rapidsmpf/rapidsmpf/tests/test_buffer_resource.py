@@ -31,6 +31,8 @@ from rapidsmpf.memory.buffer_resource import (
     max_spill_events_from_options,
     memory_reserve_timeout_from_options,
     spill_dir_from_options,
+    staging_chunk_size_from_options,
+    staging_pool_buffers_from_options,
 )
 from rapidsmpf.memory.memory_reservation import opaque_memory_usage
 from rapidsmpf.memory.reservation_events import (
@@ -48,6 +50,10 @@ if TYPE_CHECKING:
 
 def KiB(x: int) -> int:
     return x * 2**10
+
+
+def MiB(x: int) -> int:
+    return x * 2**20
 
 
 def test_buffer_resource() -> None:
@@ -545,6 +551,40 @@ def test_max_events_must_not_be_negative(
             max_reservation_events=caps["max_reservation_events"],
             max_spill_events=caps["max_spill_events"],
         )
+
+
+def test_staging_options() -> None:
+    options = Options()
+    assert staging_chunk_size_from_options(options) == MiB(16)
+    assert staging_pool_buffers_from_options(options) == 4
+    options = Options(
+        {
+            "staging_chunk_size": "64KiB",
+            "staging_pool_buffers": "2",
+            "spill_host_limit": "1MiB",
+        }
+    )
+    assert staging_chunk_size_from_options(options) == KiB(64)
+    assert staging_pool_buffers_from_options(options) == 2
+    # The send and the receive pool each reserve two 64 KiB buffers of host memory.
+    br = BufferResource.from_options(rmm.mr.CudaMemoryResource(), options)
+    assert br.staging_chunk_size == KiB(64)
+    assert br.memory_available_for_reservation(MemoryType.HOST) == MiB(1) - 4 * KiB(64)
+
+
+def test_staging_pools_disabled_by_default() -> None:
+    br = BufferResource(
+        rmm.mr.CudaMemoryResource(), memory_limits={MemoryType.HOST: MiB(1)}
+    )
+    assert br.staging_chunk_size == MiB(16)
+    assert br.memory_available_for_reservation(MemoryType.HOST) == MiB(1)
+
+
+def test_staging_options_are_validated() -> None:
+    with pytest.raises(ValueError, match="staging_chunk_size must be positive"):
+        BufferResource(rmm.mr.CudaMemoryResource(), staging_chunk_size=0)
+    with pytest.raises(ValueError, match="staging_pool_buffers must not be negative"):
+        BufferResource(rmm.mr.CudaMemoryResource(), staging_pool_buffers=-1)
 
 
 def test_max_reservation_events_drops_excess() -> None:

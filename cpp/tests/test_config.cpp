@@ -795,6 +795,8 @@ TEST(OptionsTest, BufferResourceFromOptionsAcceptsIndependentHostAndPinnedLimits
         {"pinned_memory", "True"},
         {"pinned_max_pool_size", "4MiB"},
         {"spill_host_limit", "1MiB"},
+        // The limits are too small for the default staging pools.
+        {"staging_pool_buffers", "0"},
     };
     config::Options opts(strings);
     rmm::mr::cuda_memory_resource cuda_mr;

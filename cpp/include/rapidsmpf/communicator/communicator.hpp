@@ -473,6 +473,64 @@ class Communicator {
     ) = 0;
 
     /**
+     * @brief Sends a range of bytes to a specific rank, without owning the memory.
+     *
+     * A low-level variant of `send()` for sending parts of a buffer, for example in
+     * chunks. The returned future holds no data: `wait()` returns `nullptr`, and
+     * `release_data()` must not be called on it.
+     *
+     * @param data The first byte to send, in device or host memory.
+     * @param size The number of bytes to send.
+     * @param owner Keeps the memory of @p data alive. The future holds it until the
+     * send completes, also if the future is destroyed before.
+     * @param rank The destination rank.
+     * @param tag Message tag for identification.
+     * @return A unique pointer to a `Future` representing the asynchronous operation.
+     *
+     * @throws std::invalid_argument If @p data is `nullptr` and @p size isn't zero.
+     *
+     * @warning The latest write to the memory must have completed, and the memory must
+     * not be modified until the send completes.
+     */
+    [[nodiscard]] virtual std::unique_ptr<Future> send_range(
+        std::byte const* data,
+        std::size_t size,
+        std::shared_ptr<void const> owner,
+        Rank rank,
+        Tag tag
+    ) = 0;
+
+    /**
+     * @brief Receives a message from a specific rank into a range of bytes, without
+     * owning the memory.
+     *
+     * A low-level variant of `recv()` for receiving into parts of a buffer, for example
+     * in chunks. The returned future holds no data: `wait()` returns `nullptr`, and
+     * `release_data()` must not be called on it.
+     *
+     * @param rank The source rank.
+     * @param tag Message tag for identification.
+     * @param data The first byte to receive into, in device or host memory.
+     * @param size The number of bytes to receive.
+     * @param owner Keeps the memory of @p data alive. The future holds it until the
+     * receive completes, also if the future is destroyed before.
+     * @return A unique pointer to a `Future` representing the asynchronous operation.
+     *
+     * @throws std::invalid_argument If @p data is `nullptr` and @p size isn't zero.
+     *
+     * @warning The caller must have exclusive access to the memory, for a `Buffer`
+     * through `Buffer::exclusive_data_access()`, and must not access it until the
+     * receive completes.
+     */
+    [[nodiscard]] virtual std::unique_ptr<Future> recv_range(
+        Rank rank,
+        Tag tag,
+        std::byte* data,
+        std::size_t size,
+        std::shared_ptr<void const> owner
+    ) = 0;
+
+    /**
      * @brief Receives a message from a specific rank to an allocated (synchronized) host
      * buffer. Use `release_sync_host_data` to extract the data out of the buffer once the
      * future is completed.

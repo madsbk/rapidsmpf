@@ -35,6 +35,7 @@
 #include <rapidsmpf/memory/memory_type.hpp>
 #include <rapidsmpf/memory/pinned_memory_resource.hpp>
 #include <rapidsmpf/memory/spill_manager.hpp>
+#include <rapidsmpf/memory/staging_pool.hpp>
 #include <rapidsmpf/rmm_resource_adaptor.hpp>
 #include <rapidsmpf/statistics.hpp>
 #include <rapidsmpf/utils/misc.hpp>
@@ -187,9 +188,17 @@ class BufferResource : public std::enable_shared_from_this<BufferResource> {
      * @param max_spill_events Maximum number of spill events retained between drains
      * while recording. Further events are dropped and reflected in the drained
      * batch's dropped spill event count. See `max_spill_events_from_options()`.
+     * @param staging_chunk_size The size of a staging chunk, and of each buffer of the
+     * staging pools, in bytes. See `staging_chunk_size_from_options()`.
+     * @param staging_pool_buffers The number of buffers in each of the send and the
+     * receive staging pool. Zero disables the staging pools. See
+     * `staging_pool_buffers_from_options()`.
      * @return A newly constructed `BufferResource` owned by `std::shared_ptr`.
      * @throws std::runtime_error if `pinned_pool_properties` has a value but pinned
      * host memory is not supported on this system.
+     * @throws std::invalid_argument if `staging_chunk_size` is zero.
+     * @throws rapidsmpf::reservation_error if the memory of the staging pools can't be
+     * reserved without overbooking.
      */
     [[nodiscard]] static std::shared_ptr<BufferResource> create(
         cuda::mr::any_device_resource device_mr,
@@ -202,7 +211,9 @@ class BufferResource : public std::enable_shared_from_this<BufferResource> {
         Duration memory_reserve_timeout = std::chrono::milliseconds{100},
         AllowOverbooking allow_overbooking_by_default = AllowOverbooking::YES,
         std::size_t max_reservation_events = 1000000,
-        std::size_t max_spill_events = 1000000
+        std::size_t max_spill_events = 1000000,
+        std::size_t staging_chunk_size = std::size_t{16} << 20,
+        std::size_t staging_pool_buffers = 0
     );
 
     /**
@@ -898,6 +909,42 @@ class BufferResource : public std::enable_shared_from_this<BufferResource> {
         return max_spill_events_;
     }
 
+    /**
+     * @brief The size of a staging chunk in bytes.
+     *
+     * Payloads up to this size are sent without a handshake, and larger payloads that
+     * are staged are moved in chunks of this size. All ranks must use the same value.
+     * See the `staging_chunk_size` option.
+     *
+     * @return The staging chunk size in bytes.
+     */
+    [[nodiscard]] std::size_t staging_chunk_size() const noexcept {
+        return staging_chunk_size_;
+    }
+
+    /**
+     * @brief The pool of buffers for staging payloads to send.
+     *
+     * Its memory is reserved when the buffer resource is created. See the
+     * `staging_pool_buffers` option.
+     *
+     * @return The send staging pool, or `nullptr` if the staging pools are disabled.
+     */
+    [[nodiscard]] StagingPool* send_staging_pool() noexcept {
+        return send_staging_pool_.get();
+    }
+
+    /**
+     * @brief The pool of buffers for staging received payloads.
+     *
+     * Separate from the send staging pool, so that receives always make progress.
+     *
+     * @return The receive staging pool, or `nullptr` if the staging pools are disabled.
+     */
+    [[nodiscard]] StagingPool* recv_staging_pool() noexcept {
+        return recv_staging_pool_.get();
+    }
+
   private:
     /**
      * @brief Allocate a buffer of @p mem_type without consuming any reservation.
@@ -960,6 +1007,11 @@ class BufferResource : public std::enable_shared_from_this<BufferResource> {
     std::atomic<bool> recording_enabled_{false};
     std::uint64_t next_recording_session_id_{1};
 
+    std::size_t staging_chunk_size_{std::size_t{16} << 20};
+    // Destroyed before the resources their buffers are allocated from.
+    std::unique_ptr<StagingPool> send_staging_pool_;
+    std::unique_ptr<StagingPool> recv_staging_pool_;
+
     /// Declared last, so its thread stops before the other members are destroyed.
     CopyWorker copy_worker_;
 };
@@ -1018,6 +1070,32 @@ std::shared_ptr<StreamPool> stream_pool_from_options(config::Options options);
  * @return The progress timeout for memory reservation requests.
  */
 Duration memory_reserve_timeout_from_options(config::Options options);
+
+/**
+ * @brief Get the `staging_chunk_size` parameter from configuration options.
+ *
+ * The size of a staging chunk, and of each buffer of the staging pools. All ranks must
+ * use the same value.
+ *
+ * @param options Configuration options.
+ * @return The staging chunk size in bytes.
+ *
+ * @throws std::invalid_argument If the value is zero or can't be parsed.
+ */
+std::size_t staging_chunk_size_from_options(config::Options options);
+
+/**
+ * @brief Get the `staging_pool_buffers` parameter from configuration options.
+ *
+ * The number of buffers in each of the send and the receive staging pool. Zero
+ * disables the staging pools.
+ *
+ * @param options Configuration options.
+ * @return The number of buffers per staging pool.
+ *
+ * @throws std::invalid_argument If the value is negative or can't be parsed.
+ */
+std::size_t staging_pool_buffers_from_options(config::Options options);
 
 /**
  * @brief Get the `allow_overbooking_by_default` parameter from configuration options.

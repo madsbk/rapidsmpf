@@ -911,7 +911,15 @@ TEST(Shuffler, InsertSpillsAllChunksToDisk) {
     auto stream = cuda::stream_ref{cudaStreamLegacy};
     constexpr std::size_t n_elements = 100;
     TempDir temp_dir;
-    auto br = create_br(temp_dir.path(), 0);
+    auto br =
+        create_br(temp_dir.path(), std::nullopt, rapidsmpf::AllowOverbooking::YES, 4);
+    // The staging pools are reserved first, then no host memory is left, so chunks
+    // spill to disk.
+    br->set_memory_limit(
+        rapidsmpf::MemoryType::HOST,
+        br->memory_limit(rapidsmpf::MemoryType::HOST)
+            - br->memory_available(rapidsmpf::MemoryType::HOST)
+    );
     auto const& mr = br->device_mr_adaptor();
     auto const total_num_partitions =
         rapidsmpf::safe_cast<rapidsmpf::shuffler::PartID>(comm->nranks());
@@ -971,7 +979,8 @@ TEST(Shuffler, InsertsDiskBackedData) {
     auto stream = cuda::stream_ref{cudaStreamLegacy};
     constexpr std::size_t n_elements = 100;
     TempDir temp_dir;
-    auto br = create_br(temp_dir.path());
+    auto br =
+        create_br(temp_dir.path(), std::nullopt, rapidsmpf::AllowOverbooking::YES, 4);
     auto const total_num_partitions =
         rapidsmpf::safe_cast<rapidsmpf::shuffler::PartID>(2 * comm->nranks());
     rapidsmpf::shuffler::Shuffler shuffler(comm, 0, total_num_partitions, br.get());
@@ -1299,11 +1308,9 @@ TEST(Shuffler, ReservationContextIsRecorded) {
 }
 
 // Rank 0 owns every partition and sits at its device and host limits, with a disk
-// resource. Its received data fits only if the spill thread moves chunks already in
-// its ready postbox to disk, which happens only through the headroom requests of the
-// receive buffer allocator. The allocation timeout outlasts the test, so no message is
-// forced.
-TEST(Shuffler, ReceivesAtTheLimitsBySpillingToDisk) {
+// resource. Its received data goes to disk, through the receive staging pool, without
+// overbooking memory.
+TEST(Shuffler, ReceivesAtTheLimitsOnDisk) {
     auto const& comm = GlobalEnvironment->comm_;
     if (comm->nranks() < 2) {
         GTEST_SKIP() << "Test requires at least 2 ranks";
@@ -1323,7 +1330,12 @@ TEST(Shuffler, ReceivesAtTheLimitsBySpillingToDisk) {
         std::make_shared<rapidsmpf::StreamPool>(4),
         statistics,
         temp_dir.path(),
-        /* memory_reserve_timeout = */ std::chrono::hours{1}
+        /* memory_reserve_timeout = */ std::chrono::hours{1},
+        rapidsmpf::AllowOverbooking::YES,
+        1000000,
+        1000000,
+        /* staging_chunk_size = */ std::size_t{1} << 20,
+        /* staging_pool_buffers = */ 4
     );
 
     std::unordered_map<rapidsmpf::shuffler::PartID, rapidsmpf::PackedData> chunks;
@@ -1388,10 +1400,11 @@ TEST(Shuffler, ReceivesAtTheLimitsBySpillingToDisk) {
                     validate_packed_data(std::move(packed), n_elements, 0, stream, *br);
                 }
             }
-            EXPECT_FALSE(
-                statistics->has_stat("metadata-payload-exchange-forced-allocations")
+            EXPECT_GE(
+                statistics->get_stat("metadata-payload-exchange-staging-receives")
+                    .count(),
+                1U
             );
-            EXPECT_GE(statistics->get_stat("receive-headroom-requests").count(), 1U);
         }
     }
     GlobalEnvironment->barrier();

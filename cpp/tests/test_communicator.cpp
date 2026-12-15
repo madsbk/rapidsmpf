@@ -117,6 +117,59 @@ TEST_P(BasicCommunicatorTest, SendToSelf) {
     EXPECT_EQ(send_data_h, recv_data_h->copy_to_uint8_vector());
 }
 
+// A buffer sent in byte ranges is received in byte ranges of another buffer. Each
+// future keeps the owner of its memory until the transfer has completed.
+TEST_P(BasicCommunicatorTest, RangeSendToSelf) {
+    if (GlobalEnvironment->type() == TestEnvironmentType::SINGLE) {
+        GTEST_SKIP() << "Unsupported send to self";
+    }
+    constexpr std::size_t nbytes{100};
+    constexpr std::size_t chunk{30};
+    auto send_data_h = iota_vector<std::uint8_t>(nbytes);
+    std::shared_ptr<rapidsmpf::Buffer> send_buf =
+        br->make_buffer(stream, br->reserve_or_fail(nbytes, memory_type()));
+    send_buf->write_access([&](std::byte* send_buf_data, cuda::stream_ref stream) {
+        RAPIDSMPF_CUDA_TRY(
+            rapidsmpf::cuda_memcpy_async(
+                send_buf_data, send_data_h.data(), nbytes, stream
+            )
+        );
+    });
+    send_buf->stream().sync();
+    std::shared_ptr<rapidsmpf::Buffer> recv_buf =
+        br->make_buffer(stream, br->reserve_or_fail(nbytes, memory_type()));
+    recv_buf->stream().sync();
+
+    rapidsmpf::Tag tag{0, 0};
+    auto const* src = send_buf->data();
+    auto* dst = recv_buf->exclusive_data_access();
+    std::vector<std::unique_ptr<rapidsmpf::Communicator::Future>> futures;
+    for (std::size_t offset = 0; offset < nbytes; offset += chunk) {
+        auto const size = std::min(chunk, nbytes - offset);
+        futures.push_back(
+            comm->send_range(src + offset, size, send_buf, comm->rank(), tag)
+        );
+        futures.push_back(
+            comm->recv_range(comm->rank(), tag, dst + offset, size, recv_buf)
+        );
+    }
+    // Each future holds the owner of its memory.
+    EXPECT_EQ(send_buf.use_count(), 1 + static_cast<long>(futures.size() / 2));
+    for (auto& future : futures) {
+        EXPECT_EQ(comm->wait(std::move(future)), nullptr);
+    }
+    EXPECT_EQ(send_buf.use_count(), 1);
+    EXPECT_EQ(recv_buf.use_count(), 1);
+    recv_buf->unlock();
+
+    std::vector<std::uint8_t> recv_data_h(nbytes);
+    RAPIDSMPF_CUDA_TRY(
+        rapidsmpf::cuda_memcpy_async(recv_data_h.data(), recv_buf->data(), nbytes, stream)
+    );
+    stream.sync();
+    EXPECT_EQ(send_data_h, recv_data_h);
+}
+
 namespace {
 // MPI counts are `int`, so a message larger than INT_MAX bytes takes a different path
 // (#78).

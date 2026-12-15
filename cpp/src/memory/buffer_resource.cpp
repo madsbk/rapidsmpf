@@ -4,6 +4,7 @@
  */
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <limits>
 #include <optional>
@@ -80,8 +81,15 @@ std::shared_ptr<BufferResource> BufferResource::create(
     Duration memory_reserve_timeout,
     AllowOverbooking allow_overbooking_by_default,
     std::size_t max_reservation_events,
-    std::size_t max_spill_events
+    std::size_t max_spill_events,
+    std::size_t staging_chunk_size,
+    std::size_t staging_pool_buffers
 ) {
+    RAPIDSMPF_EXPECTS(
+        staging_chunk_size > 0,
+        "the staging chunk size must be greater than zero",
+        std::invalid_argument
+    );
     std::optional<PinnedMemoryResource> pinned_mr;
     if (pinned_pool_properties.has_value()) {
         RAPIDSMPF_EXPECTS(
@@ -135,6 +143,35 @@ std::shared_ptr<BufferResource> BufferResource::create(
     if (br->pinned_mr_.has_value()) {
         br->pinned_mr_->set_backref(weak);
     }
+
+    // Reserve the staging pools now, so that staging never fails for lack of memory.
+    br->staging_chunk_size_ = staging_chunk_size;
+    if (staging_pool_buffers > 0) {
+        RAPIDSMPF_EXPECTS(
+            staging_chunk_size
+                <= std::numeric_limits<std::size_t>::max() / 2 / staging_pool_buffers,
+            "the staging pools are too large",
+            std::invalid_argument
+        );
+        auto const pool_size = staging_chunk_size * staging_pool_buffers;
+        // Prefer pinned host memory, which is faster for network and disk I/O.
+        auto res = br->try_reserve(
+            2 * pool_size, std::array{MemoryType::PINNED_HOST, MemoryType::HOST}
+        );
+        RAPIDSMPF_EXPECTS(
+            res.has_value(),
+            "cannot reserve " + format_nbytes(2 * pool_size)
+                + " of pinned host or host memory for the staging pools without "
+                  "overbooking",
+            rapidsmpf::reservation_error
+        );
+        br->send_staging_pool_ = std::make_unique<StagingPool>(
+            br.get(), res->split(pool_size), staging_chunk_size, staging_pool_buffers
+        );
+        br->recv_staging_pool_ = std::make_unique<StagingPool>(
+            br.get(), std::move(*res), staging_chunk_size, staging_pool_buffers
+        );
+    }
     return br;
 }
 
@@ -156,7 +193,9 @@ std::shared_ptr<BufferResource> BufferResource::from_options(
         memory_reserve_timeout_from_options(options),
         allow_overbooking_by_default_from_options(options),
         max_reservation_events_from_options(options),
-        max_spill_events_from_options(options)
+        max_spill_events_from_options(options),
+        staging_chunk_size_from_options(options),
+        staging_pool_buffers_from_options(options)
     );
 }
 
@@ -689,6 +728,22 @@ std::size_t max_reservation_events_from_options(config::Options options) {
 
 std::size_t max_spill_events_from_options(config::Options options) {
     return non_negative_option(options, "max_spill_events");
+}
+
+std::size_t staging_chunk_size_from_options(config::Options options) {
+    return options.get<std::size_t>("staging_chunk_size", [](auto const& s) {
+        auto const value = parse_nbytes_unsigned(s);
+        RAPIDSMPF_EXPECTS(
+            value > 0,
+            "The `staging_chunk_size` option must be greater than zero",
+            std::invalid_argument
+        );
+        return value;
+    });
+}
+
+std::size_t staging_pool_buffers_from_options(config::Options options) {
+    return non_negative_option(options, "staging_pool_buffers");
 }
 
 }  // namespace rapidsmpf

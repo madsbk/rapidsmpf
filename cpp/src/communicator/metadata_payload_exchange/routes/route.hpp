@@ -28,17 +28,20 @@ struct TransferMemoryTypes {
 /**
  * @brief Base class of the routes of a `RoutedMetadataPayloadExchange`.
  *
- * A route is the mechanism that moves the payload of a message from a sender to a
- * receiver, on top of a `Communicator`. It doesn't handle metadata, ordering, receive
- * buffer allocation, `AfterSend`, or termination: the exchange does all of that.
+ * A route is the mechanism that moves the bytes of a payload from a sender to a
+ * receiver, on top of a `Communicator`. It doesn't handle metadata, the handshake,
+ * ordering, receive buffer allocation, staging, `AfterSend`, or termination: the
+ * exchange does all of that.
  *
- * Each payload transfer is identified by a `TransferID` that the exchange assigns. On
- * the sender, `send()` starts the transfer. On the receiver, `recv()` starts it with a
- * receive buffer the exchange allocated. When a transfer completes, `progress()`
- * returns its buffer to the exchange.
+ * A payload is moved as one or more chunks. Each chunk is a range of bytes, identified
+ * by a `ChunkKey` that the exchange assigns. On the sender, `send()` starts sending a
+ * chunk, and on the receiver, `recv()` starts receiving it into memory the exchange
+ * provides. The route doesn't own that memory: the exchange keeps it alive through the
+ * `owner` passed with each chunk, and must not access it until `progress()` reports
+ * the chunk as completed.
  *
- * The exchange calls `send()` in the order the messages to a peer are sent, and
- * `recv()` in the same order on the receiving peer. Transfers may complete in any order.
+ * The exchange calls `send()` in the order the chunks to a peer are sent, and `recv()`
+ * in the same order on the receiving peer. Chunks may complete in any order.
  *
  * @note A route is not thread-safe. The exchange calls all methods from the same
  * thread, except `transfer_memory_types()`.
@@ -49,16 +52,20 @@ class Route {
     /// exchange to and from all peers.
     using TransferID = std::uint64_t;
 
-    /// @brief A completed payload transfer.
-    struct Transfer {
-        TransferID id;  ///< The identifier of the transfer.
-        std::unique_ptr<Buffer> buffer;  ///< The sent or received payload, never null.
+    /// @brief The identifier of a chunk of a payload transfer.
+    struct ChunkKey {
+        TransferID id;  ///< The transfer the chunk belongs to.
+        std::uint64_t chunk;  ///< The index of the chunk within the transfer.
+
+        /// @brief Compare two chunk keys.
+        /// @return Whether both the transfer and the chunk index are equal.
+        bool operator==(ChunkKey const&) const = default;
     };
 
-    /// @brief The transfers completed by a call to `progress()`.
+    /// @brief The chunks completed by a call to `progress()`.
     struct Completed {
-        std::vector<Transfer> sent;  ///< Completed sends, with the sent payloads.
-        std::vector<Transfer> received;  ///< Completed receives, with the payloads.
+        std::vector<ChunkKey> sent;  ///< Completed chunk sends.
+        std::vector<ChunkKey> received;  ///< Completed chunk receives.
     };
 
     Route() = default;
@@ -80,43 +87,56 @@ class Route {
     transfer_memory_types() const noexcept = 0;
 
     /**
-     * @brief Start sending a payload to a peer.
-     *
-     * The route owns the payload until the send completes. Then `progress()`
-     * returns it in `Completed::sent`.
+     * @brief Start sending a chunk to a peer.
      *
      * @param dst The destination rank.
-     * @param id The identifier of the transfer.
-     * @param payload The payload to send. Must not be `nullptr`.
+     * @param key The key of the chunk.
+     * @param data The first byte of the chunk. Its latest write must be done, and it
+     * must not be modified until the send completes.
+     * @param size The size of the chunk in bytes. Must be greater than zero.
+     * @param owner Keeps the memory of @p data alive until the send completes.
      *
-     * @throws std::logic_error If @p payload is `nullptr` or @p id is already in flight.
+     * @throws std::logic_error If @p data is `nullptr`, @p size is zero, or @p key is
+     * already in flight.
      */
-    virtual void send(Rank dst, TransferID id, std::unique_ptr<Buffer> payload) = 0;
+    virtual void send(
+        Rank dst,
+        ChunkKey key,
+        std::byte const* data,
+        std::size_t size,
+        std::shared_ptr<void const> owner
+    ) = 0;
 
     /**
-     * @brief Start receiving a payload from a peer.
-     *
-     * The route owns the buffer until the receive completes. Then `progress()`
-     * returns it, filled with the payload, in `Completed::received`.
+     * @brief Start receiving a chunk from a peer.
      *
      * @param src The source rank.
-     * @param id The identifier of the transfer, as assigned by the sender.
-     * @param buffer The receive buffer, with the size of the payload and its latest
-     * write done. Must not be `nullptr`.
+     * @param key The key of the chunk, as assigned by the sender.
+     * @param data The first byte to receive into. The caller must have exclusive access
+     * to the memory, and must not access it until the receive completes.
+     * @param size The size of the chunk in bytes. Must be greater than zero.
+     * @param owner Keeps the memory of @p data alive until the receive completes.
      *
-     * @throws std::logic_error If @p buffer is `nullptr` or @p id is already in flight.
+     * @throws std::logic_error If @p data is `nullptr`, @p size is zero, or @p key is
+     * already in flight.
      */
-    virtual void recv(Rank src, TransferID id, std::unique_ptr<Buffer> buffer) = 0;
+    virtual void recv(
+        Rank src,
+        ChunkKey key,
+        std::byte* data,
+        std::size_t size,
+        std::shared_ptr<void const> owner
+    ) = 0;
 
     /**
-     * @brief Progress the transfers in flight.
+     * @brief Progress the chunks in flight.
      *
-     * @return The transfers completed since the last call.
+     * @return The chunks completed since the last call.
      */
     [[nodiscard]] virtual Completed progress() = 0;
 
     /**
-     * @brief Check if the route has no transfers in flight.
+     * @brief Check if the route has no chunks in flight.
      *
      * @return `true` if no send or receive is in flight.
      */

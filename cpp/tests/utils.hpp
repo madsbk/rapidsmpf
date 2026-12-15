@@ -93,13 +93,16 @@ class TempDir {
  * @param host_mem_limit Limit in bytes of host memory, `std::nullopt` for unlimited. A
  * limit of zero leaves no room, so the only spill target for device data is disk.
  * @param allow_overbooking_by_default The default overbooking policy.
+ * @param staging_pool_buffers The number of buffers per staging pool, needed to send or
+ * receive data on disk through a collective. Zero disables the staging pools.
  * @return The buffer resource.
  */
 [[nodiscard]] inline std::shared_ptr<rapidsmpf::BufferResource> create_br(
     std::optional<std::filesystem::path> spill_directory = std::nullopt,
     std::optional<std::int64_t> host_mem_limit = std::nullopt,
     rapidsmpf::AllowOverbooking allow_overbooking_by_default =
-        rapidsmpf::AllowOverbooking::YES
+        rapidsmpf::AllowOverbooking::YES,
+    std::size_t staging_pool_buffers = 0
 ) {
     std::unordered_map<rapidsmpf::MemoryType, std::int64_t> memory_limits;
     if (host_mem_limit.has_value()) {
@@ -114,7 +117,11 @@ class TempDir {
         rapidsmpf::Statistics::disabled(),
         std::move(spill_directory),
         std::chrono::milliseconds{100},
-        allow_overbooking_by_default
+        allow_overbooking_by_default,
+        1000000,
+        1000000,
+        std::size_t{1} << 20,
+        staging_pool_buffers
     );
 }
 

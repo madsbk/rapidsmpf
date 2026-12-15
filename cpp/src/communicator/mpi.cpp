@@ -224,12 +224,14 @@ class MpiGrave final : public Communicator::FutureGraveyard::Grave {
         MPI_Request req,
         MPI::Direction direction,
         std::unique_ptr<Buffer> data_buffer,
-        std::unique_ptr<std::vector<std::uint8_t>> synced_host_data
+        std::unique_ptr<std::vector<std::uint8_t>> synced_host_data,
+        std::shared_ptr<void const> owner
     )
         : req_{req},
           direction_{direction},
           data_buffer_{std::move(data_buffer)},
-          synced_host_data_{std::move(synced_host_data)} {}
+          synced_host_data_{std::move(synced_host_data)},
+          owner_{std::move(owner)} {}
 
     [[nodiscard]] bool completed() noexcept override {
         if (!mpi_usable()) {
@@ -256,6 +258,7 @@ class MpiGrave final : public Communicator::FutureGraveyard::Grave {
     MPI::Direction direction_;
     std::unique_ptr<Buffer> data_buffer_;
     std::unique_ptr<std::vector<std::uint8_t>> synced_host_data_;
+    std::shared_ptr<void const> owner_;
 };
 
 }  // namespace
@@ -268,12 +271,19 @@ MPI::Future::~Future() noexcept {
     std::unique_ptr<FutureGraveyard::Grave> grave;
     try {
         grave = std::make_unique<MpiGrave>(
-            req_, direction_, std::move(data_buffer_), std::move(synced_host_data_)
+            req_,
+            direction_,
+            std::move(data_buffer_),
+            std::move(synced_host_data_),
+            std::move(owner_)
         );
     } catch (...) {
         // Never free a buffer that may still be accessed, leak instead.
         std::ignore = data_buffer_.release();
         std::ignore = synced_host_data_.release();
+        if (owner_ != nullptr) {
+            std::ignore = new std::shared_ptr<void const>(std::move(owner_));
+        }
     }
     graveyard_->bury(std::move(grave));
 }
@@ -459,6 +469,45 @@ std::unique_ptr<Communicator::Future> MPI::recv(
     );
     return std::make_unique<Future>(
         req, std::move(recv_buffer), Direction::Receive, graveyard()
+    );
+}
+
+std::unique_ptr<Communicator::Future> MPI::send_range(
+    std::byte const* data,
+    std::size_t size,
+    std::shared_ptr<void const> owner,
+    Rank rank,
+    Tag tag
+) {
+    throw_if_aborted();
+    check_tag(tag);
+    RAPIDSMPF_EXPECTS(
+        data != nullptr || size == 0, "data cannot be null", std::invalid_argument
+    );
+    MPI_Request req;
+    ByteMessageType const msg_type{size};
+    RAPIDSMPF_MPI(
+        MPI_Isend(data, msg_type.count(), msg_type.type(), rank, tag, comm_, &req)
+    );
+    return std::make_unique<Future>(req, std::move(owner), Direction::Send, graveyard());
+}
+
+std::unique_ptr<Communicator::Future> MPI::recv_range(
+    Rank rank,
+    Tag tag,
+    std::byte* data,
+    std::size_t size,
+    std::shared_ptr<void const> owner
+) {
+    throw_if_aborted();
+    check_tag(tag);
+    RAPIDSMPF_EXPECTS(
+        data != nullptr || size == 0, "data cannot be null", std::invalid_argument
+    );
+    MPI_Request req;
+    mpi_recv_impl(rank, tag, data, size, comm_, &req);
+    return std::make_unique<Future>(
+        req, std::move(owner), Direction::Receive, graveyard()
     );
 }
 
@@ -690,6 +739,10 @@ std::unique_ptr<Buffer> MPI::wait(std::unique_ptr<Communicator::Future> future) 
         if (!done) {
             std::this_thread::yield();
         }
+    }
+    // A range transfer holds no data.
+    if (mpi_future->data_buffer_ == nullptr) {
+        return nullptr;
     }
     mpi_future->data_buffer_->unlock();
     return std::move(mpi_future->data_buffer_);

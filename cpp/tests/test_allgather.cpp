@@ -334,7 +334,8 @@ TEST_P(AllGatherOrderedTest, allgatherv) {
 TEST_F(BaseAllGatherTest, inserts_disk_backed_data) {
     auto const& comm = GlobalEnvironment->comm_;
     TempDir temp_dir;
-    auto disk_br = create_br(temp_dir.path());
+    auto disk_br =
+        create_br(temp_dir.path(), std::nullopt, rapidsmpf::AllowOverbooking::YES, 4);
     AllGather allgather{comm, 0, disk_br.get()};
     auto this_rank = comm->rank();
     constexpr int n_inserts = 3;
@@ -753,22 +754,21 @@ TEST(PostBox, failed_spill_keeps_the_chunk) {
     );
 }
 
-TEST_F(BaseAllGatherTest, forces_receive_allocations_without_memory) {
+// With no device or host memory left, received chunks go to disk through the receive
+// staging pool, instead of overbooking memory. They are forwarded from disk, through
+// the send staging pool.
+TEST_F(BaseAllGatherTest, receives_to_disk_without_memory) {
     constexpr int n_elements = 10;
     constexpr int n_inserts = 3;
-    // No device or host memory is available, so every receive allocation has to wait
-    // for the timeout and is then forced by overbooking host memory. Forced receives
-    // are forwarded, so they must not be moved to disk although disk is available.
     TempDir temp_dir;
-    auto full_br = rapidsmpf::BufferResource::create(
-        rmm::mr::cuda_memory_resource{},
-        rapidsmpf::PinnedMemoryDisabled,
-        {{rapidsmpf::MemoryType::DEVICE, 0}, {rapidsmpf::MemoryType::HOST, 0}},
-        std::nullopt,
-        std::make_shared<rapidsmpf::StreamPool>(1),
-        rapidsmpf::Statistics::disabled(),
-        temp_dir.path(),
-        std::chrono::milliseconds{1}
+    auto full_br =
+        create_br(temp_dir.path(), std::nullopt, rapidsmpf::AllowOverbooking::YES, 4);
+    // The staging pools are reserved first, then no device or host memory is left.
+    full_br->set_memory_limit(rapidsmpf::MemoryType::DEVICE, 0);
+    full_br->set_memory_limit(
+        rapidsmpf::MemoryType::HOST,
+        full_br->memory_limit(rapidsmpf::MemoryType::HOST)
+            - full_br->memory_available(rapidsmpf::MemoryType::HOST)
     );
     AllGather allgather{GlobalEnvironment->comm_, 0, full_br.get()};
     auto const& comm = allgather.comm();
@@ -784,7 +784,9 @@ TEST_F(BaseAllGatherTest, forces_receive_allocations_without_memory) {
     for (int r = 0; r < comm->nranks(); r++) {
         for (int i = 0; i < n_inserts; i++) {
             auto& result = results[r * n_inserts + i];
-            EXPECT_NE(result.data->mem_type(), rapidsmpf::MemoryType::DISK);
+            if (r != comm->rank()) {
+                EXPECT_EQ(result.data->mem_type(), rapidsmpf::MemoryType::DISK);
+            }
             EXPECT_NO_FATAL_FAILURE(validate_packed_data(
                 std::move(result), n_elements, gen_offset(i, r), stream, *br
             ));
@@ -800,7 +802,8 @@ TEST_F(BaseAllGatherTest, spill_from_host_includes_pending_sends) {
     constexpr std::size_t data_size = n_elements * sizeof(int);
     auto const& comm = GlobalEnvironment->comm_;
     TempDir temp_dir;
-    auto disk_br = create_br(temp_dir.path());
+    auto disk_br =
+        create_br(temp_dir.path(), std::nullopt, rapidsmpf::AllowOverbooking::YES, 4);
     AllGather allgather{comm, 0, disk_br.get()};
     auto& spill_manager = disk_br->spill_manager();
 

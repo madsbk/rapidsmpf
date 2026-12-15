@@ -583,6 +583,8 @@ def test_buffer_resource_from_options_keeps_host_limit_independent() -> None:
             "pinned_memory": "True",
             "pinned_max_pool_size": "1MiB",
             "spill_host_limit": "4MiB",
+            # The limits are too small for the default staging pools.
+            "staging_pool_buffers": "0",
         }
     )
     br = BufferResource.from_options(rmm.mr.CudaMemoryResource(), opts)

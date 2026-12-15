@@ -45,10 +45,22 @@ class TagRoute final : public Route {
     transfer_memory_types() const noexcept override;
 
     /// @copydoc Route::send
-    void send(Rank dst, TransferID id, std::unique_ptr<Buffer> payload) override;
+    void send(
+        Rank dst,
+        ChunkKey key,
+        std::byte const* data,
+        std::size_t size,
+        std::shared_ptr<void const> owner
+    ) override;
 
     /// @copydoc Route::recv
-    void recv(Rank src, TransferID id, std::unique_ptr<Buffer> buffer) override;
+    void recv(
+        Rank src,
+        ChunkKey key,
+        std::byte* data,
+        std::size_t size,
+        std::shared_ptr<void const> owner
+    ) override;
 
     /// @copydoc Route::progress
     [[nodiscard]] Completed progress() override;
@@ -57,19 +69,30 @@ class TagRoute final : public Route {
     [[nodiscard]] bool is_idle() const override;
 
   private:
-    // Keyed by `TransferID`, in the key type of `Communicator::test_some()`.
+    // Keyed by a local sequence number, the key type of `Communicator::test_some()`.
     using FutureMap =
         std::unordered_map<std::size_t, std::unique_ptr<Communicator::Future>>;
-    static_assert(std::is_same_v<FutureMap::key_type, TransferID>);
 
-    /// @brief Moves the completed futures of `futures` into `out`.
-    void complete(FutureMap& futures, std::vector<Transfer>& out);
+    /// @brief The chunks in flight in one direction.
+    struct InFlight {
+        FutureMap futures;
+        std::unordered_map<std::size_t, ChunkKey> keys;
+    };
+
+    /// @brief Adds a started chunk to @p in_flight.
+    void track(
+        InFlight& in_flight, ChunkKey key, std::unique_ptr<Communicator::Future> future
+    );
+
+    /// @brief Moves the keys of the completed chunks of @p in_flight into @p out.
+    void complete(InFlight& in_flight, std::vector<ChunkKey>& out);
 
     std::shared_ptr<Communicator> comm_;
     Tag const tag_;
     std::vector<TransferMemoryTypes> transfer_memory_types_;
-    FutureMap sends_;
-    FutureMap recvs_;
+    InFlight sends_;
+    InFlight recvs_;
+    std::size_t next_seq_{0};
 };
 
 }  // namespace rapidsmpf::communicator

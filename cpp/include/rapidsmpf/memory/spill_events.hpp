@@ -28,7 +28,7 @@ enum class SpillReason : std::uint8_t {
     FORCED_RECEIVE,  ///< Moving a forced receive buffer to disk.
     PERIODIC,  ///< The periodic spill thread of a `SpillManager`.
     /// The periodic spill thread making headroom requested through a
-    /// `SpillManager::HeadroomRequester`, e.g. after a failed receive allocation.
+    /// `SpillManager::HeadroomRequester`, e.g. by `MemoryReserveOrWait`.
     HEADROOM_REQUEST,
 };
 

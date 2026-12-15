@@ -96,6 +96,33 @@ class Single final : public Communicator {
         Rank rank, Tag tag, std::unique_ptr<Buffer> recv_buffer
     ) override;
 
+    /**
+     * @copydoc Communicator::send_range
+     *
+     * @throws std::runtime_error Always, since a single process doesn't send to itself.
+     */
+    [[nodiscard]] std::unique_ptr<Communicator::Future> send_range(
+        std::byte const* data,
+        std::size_t size,
+        std::shared_ptr<void const> owner,
+        Rank rank,
+        Tag tag
+    ) override;
+
+    /**
+     * @copydoc Communicator::recv_range
+     *
+     * @throws std::runtime_error Always, since a single process doesn't receive from
+     * itself.
+     */
+    [[nodiscard]] std::unique_ptr<Communicator::Future> recv_range(
+        Rank rank,
+        Tag tag,
+        std::byte* data,
+        std::size_t size,
+        std::shared_ptr<void const> owner
+    ) override;
+
     // clang-format off
     /**
      * @copydoc Communicator::recv_sync_host_data(Rank rank, Tag tag, std::unique_ptr<std::vector<std::uint8_t>> synced_buffer)

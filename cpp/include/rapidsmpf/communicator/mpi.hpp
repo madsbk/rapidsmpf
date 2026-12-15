@@ -115,6 +115,25 @@ class MPI final : public Communicator {
               graveyard_{std::move(graveyard)} {}
 
         /**
+         * @brief Construct a Future of a range transfer, which holds no data.
+         *
+         * @param req The MPI request handle for the operation.
+         * @param owner Keeps the memory of the transfer alive until it completes.
+         * @param direction Whether this is a send or a receive.
+         * @param graveyard The graveyard of the communicator, see `~Future()`.
+         */
+        Future(
+            MPI_Request req,
+            std::shared_ptr<void const> owner,
+            Direction direction,
+            std::shared_ptr<FutureGraveyard> graveyard
+        )
+            : req_{req},
+              direction_{direction},
+              owner_{std::move(owner)},
+              graveyard_{std::move(graveyard)} {}
+
+        /**
          * @brief Construct a Future from synchronized host data.
          *
          * This constructor is used for MPI operations where the data resides
@@ -156,6 +175,8 @@ class MPI final : public Communicator {
         std::unique_ptr<Buffer> data_buffer_;
         // Dedicated storage for host data that is valid at the time of construction.
         std::unique_ptr<std::vector<std::uint8_t>> synced_host_data_;
+        // Keeps the memory of a range transfer alive.
+        std::shared_ptr<void const> owner_;
         std::shared_ptr<FutureGraveyard> graveyard_;
     };
 
@@ -223,6 +244,24 @@ class MPI final : public Communicator {
      */
     [[nodiscard]] std::unique_ptr<Communicator::Future> recv(
         Rank rank, Tag tag, std::unique_ptr<Buffer> recv_buffer
+    ) override;
+
+    /// @copydoc Communicator::send_range
+    [[nodiscard]] std::unique_ptr<Communicator::Future> send_range(
+        std::byte const* data,
+        std::size_t size,
+        std::shared_ptr<void const> owner,
+        Rank rank,
+        Tag tag
+    ) override;
+
+    /// @copydoc Communicator::recv_range
+    [[nodiscard]] std::unique_ptr<Communicator::Future> recv_range(
+        Rank rank,
+        Tag tag,
+        std::byte* data,
+        std::size_t size,
+        std::shared_ptr<void const> owner
     ) override;
 
     // clang-format off

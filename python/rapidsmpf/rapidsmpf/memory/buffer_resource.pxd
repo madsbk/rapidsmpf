@@ -109,6 +109,8 @@ cdef extern from "<rapidsmpf/memory/buffer_resource.hpp>" nogil:
             AllowOverbooking,
             size_t,
             size_t,
+            size_t,
+            size_t,
         ) except +ex_handler
         int64_t memory_available_for_reservation(
             MemoryType mem_type
@@ -133,6 +135,7 @@ cdef extern from "<rapidsmpf/memory/buffer_resource.hpp>" nogil:
         AllowOverbooking allow_overbooking_by_default() noexcept
         size_t max_reservation_events() noexcept
         size_t max_spill_events() noexcept
+        size_t staging_chunk_size() noexcept
         unique_ptr[cpp_Buffer] make_buffer(
             size_t size,
             stream_ref stream,

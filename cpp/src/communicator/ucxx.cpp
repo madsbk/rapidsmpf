@@ -1731,6 +1731,42 @@ std::unique_ptr<Communicator::Future> UCXX::recv(
     return std::make_unique<Future>(req, std::move(recv_buffer), graveyard());
 }
 
+std::unique_ptr<Communicator::Future> UCXX::send_range(
+    std::byte const* data,
+    std::size_t size,
+    std::shared_ptr<void const> owner,
+    Rank rank,
+    Tag tag
+) {
+    throw_if_aborted();
+    RAPIDSMPF_EXPECTS(
+        data != nullptr || size == 0, "data cannot be null", std::invalid_argument
+    );
+    auto req =
+        get_endpoint(rank)
+            ->tagSendBuilder(data, size, tag_with_rank(shared_resources_->rank(), tag))
+            .build();
+    return std::make_unique<Future>(req, std::move(owner), graveyard());
+}
+
+std::unique_ptr<Communicator::Future> UCXX::recv_range(
+    Rank rank,
+    Tag tag,
+    std::byte* data,
+    std::size_t size,
+    std::shared_ptr<void const> owner
+) {
+    throw_if_aborted();
+    RAPIDSMPF_EXPECTS(
+        data != nullptr || size == 0, "data cannot be null", std::invalid_argument
+    );
+    auto req =
+        get_endpoint(rank)
+            ->tagRecvBuilder(data, size, tag_with_rank(rank, tag), ::ucxx::TagMaskFull)
+            .build();
+    return std::make_unique<Future>(req, std::move(owner), graveyard());
+}
+
 std::unique_ptr<Communicator::Future> UCXX::recv_sync_host_data(
     Rank rank, Tag tag, std::unique_ptr<std::vector<std::uint8_t>> synced_buffer
 ) {
@@ -1917,6 +1953,10 @@ std::unique_ptr<Buffer> UCXX::wait(std::unique_ptr<Communicator::Future> future)
         throw_if_aborted();
         progress_worker();
     }
+    // A range transfer holds no data.
+    if (ucxx_future->data_buffer_ == nullptr) {
+        return nullptr;
+    }
     ucxx_future->data_buffer_->unlock();
     return std::move(ucxx_future->data_buffer_);
 }
@@ -2073,11 +2113,13 @@ class UcxxGrave final : public Communicator::FutureGraveyard::Grave {
     UcxxGrave(
         std::shared_ptr<::ucxx::Request> req,
         std::unique_ptr<Buffer> data_buffer,
-        std::unique_ptr<std::vector<std::uint8_t>> synced_host_data
+        std::unique_ptr<std::vector<std::uint8_t>> synced_host_data,
+        std::shared_ptr<void const> owner
     )
         : req_{std::move(req)},
           data_buffer_{std::move(data_buffer)},
-          synced_host_data_{std::move(synced_host_data)} {}
+          synced_host_data_{std::move(synced_host_data)},
+          owner_{std::move(owner)} {}
 
     [[nodiscard]] bool completed() noexcept override {
         try {
@@ -2091,6 +2133,7 @@ class UcxxGrave final : public Communicator::FutureGraveyard::Grave {
     std::shared_ptr<::ucxx::Request> req_;
     std::unique_ptr<Buffer> data_buffer_;
     std::unique_ptr<std::vector<std::uint8_t>> synced_host_data_;
+    std::shared_ptr<void const> owner_;
 };
 }  // namespace
 
@@ -2125,12 +2168,18 @@ UCXX::Future::~Future() noexcept {
     std::unique_ptr<FutureGraveyard::Grave> grave;
     try {
         grave = std::make_unique<UcxxGrave>(
-            std::move(req_), std::move(data_buffer_), std::move(synced_host_data_)
+            std::move(req_),
+            std::move(data_buffer_),
+            std::move(synced_host_data_),
+            std::move(owner_)
         );
     } catch (...) {
         // Never free a buffer that may still be accessed, leak instead.
         std::ignore = data_buffer_.release();
         std::ignore = synced_host_data_.release();
+        if (owner_ != nullptr) {
+            std::ignore = new std::shared_ptr<void const>(std::move(owner_));
+        }
     }
     graveyard_->bury(std::move(grave));
 }

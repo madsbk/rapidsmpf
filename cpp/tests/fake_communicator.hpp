@@ -186,6 +186,26 @@ class FakeCommunicator final : public rapidsmpf::Communicator {
         return post(Direction::Receive);
     }
 
+    [[nodiscard]] std::unique_ptr<Future> send_range(
+        std::byte const*,
+        std::size_t,
+        std::shared_ptr<void const>,
+        rapidsmpf::Rank,
+        rapidsmpf::Tag
+    ) override {
+        return post(Direction::Send);
+    }
+
+    [[nodiscard]] std::unique_ptr<Future> recv_range(
+        rapidsmpf::Rank,
+        rapidsmpf::Tag,
+        std::byte*,
+        std::size_t,
+        std::shared_ptr<void const>
+    ) override {
+        return post(Direction::Receive);
+    }
+
     [[nodiscard]] std::unique_ptr<Future> recv_sync_host_data(
         rapidsmpf::Rank, rapidsmpf::Tag, std::unique_ptr<std::vector<std::uint8_t>>
     ) override {
