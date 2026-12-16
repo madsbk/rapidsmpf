@@ -86,6 +86,11 @@ cdef extern from "<rapidsmpf/memory/memory_events.hpp>" namespace "rapidsmpf":
         vector[cpp_SpillEvent] spill_events
         uint64_t dropped_spill_event_count
 
+cdef extern from "<rapidsmpf/memory/staging_pool.hpp>" nogil:
+    cdef cppclass cpp_StagingPools "rapidsmpf::StagingPools":
+        size_t chunk_size() noexcept
+
+
 cdef extern from "<rapidsmpf/memory/buffer_resource.hpp>" nogil:
     cdef enum class AllowOverbooking"rapidsmpf::AllowOverbooking"(bool_t):
         NO
@@ -107,6 +112,8 @@ cdef extern from "<rapidsmpf/memory/buffer_resource.hpp>" nogil:
             optional[cpp_path],
             cpp_Duration,
             AllowOverbooking,
+            size_t,
+            size_t,
             size_t,
             size_t,
         ) except +ex_handler
@@ -133,6 +140,7 @@ cdef extern from "<rapidsmpf/memory/buffer_resource.hpp>" nogil:
         AllowOverbooking allow_overbooking_by_default() noexcept
         size_t max_reservation_events() noexcept
         size_t max_spill_events() noexcept
+        cpp_StagingPools& staging_pools() noexcept
         unique_ptr[cpp_Buffer] make_buffer(
             size_t size,
             stream_ref stream,

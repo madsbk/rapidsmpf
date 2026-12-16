@@ -39,6 +39,8 @@ inline const std::unordered_map<std::string, std::string> DEFAULTS{
     {"allow_overbooking_by_default", "true"},
     {"max_reservation_events", "1000000"},
     {"max_spill_events", "1000000"},
+    {"staging_pool_chunk_size", "16MiB"},
+    {"staging_pool_num_chunks", "0"},
     {"log", "WARN"},
     {"ucxx_progress_mode", "thread-blocking"},
     {"disk_spill_dir", "false"},

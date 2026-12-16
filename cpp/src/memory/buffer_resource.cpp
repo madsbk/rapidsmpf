@@ -80,7 +80,9 @@ std::shared_ptr<BufferResource> BufferResource::create(
     Duration memory_reserve_timeout,
     AllowOverbooking allow_overbooking_by_default,
     std::size_t max_reservation_events,
-    std::size_t max_spill_events
+    std::size_t max_spill_events,
+    std::size_t staging_pool_chunk_size,
+    std::size_t staging_pool_num_chunks
 ) {
     std::optional<PinnedMemoryResource> pinned_mr;
     if (pinned_pool_properties.has_value()) {
@@ -135,6 +137,10 @@ std::shared_ptr<BufferResource> BufferResource::create(
     if (br->pinned_mr_.has_value()) {
         br->pinned_mr_->set_backref(weak);
     }
+
+    // Reserve the staging pools now, so that staging never fails for lack of memory.
+    br->staging_pools_ =
+        StagingPools(br.get(), staging_pool_chunk_size, staging_pool_num_chunks);
     return br;
 }
 
@@ -156,7 +162,9 @@ std::shared_ptr<BufferResource> BufferResource::from_options(
         memory_reserve_timeout_from_options(options),
         allow_overbooking_by_default_from_options(options),
         max_reservation_events_from_options(options),
-        max_spill_events_from_options(options)
+        max_spill_events_from_options(options),
+        staging_pool_chunk_size_from_options(options),
+        staging_pool_num_chunks_from_options(options)
     );
 }
 
