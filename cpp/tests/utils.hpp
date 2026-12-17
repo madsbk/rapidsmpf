@@ -17,10 +17,12 @@
 #include <span>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <unordered_map>
 #include <utility>
 #include <vector>
 
+#include <cuda_runtime_api.h>
 #include <gtest/gtest.h>
 #include <unistd.h>
 
@@ -82,6 +84,47 @@ class TempDir {
     }
 
     std::filesystem::path path_;
+};
+
+/**
+ * @brief Blocks a CUDA stream from construction until `release()` or destruction.
+ *
+ * The destructor releases the stream and waits for it, so a failing test can't hang
+ * or leave the blocking host callback reading a destroyed flag.
+ */
+class StreamBlocker {
+  public:
+    /**
+     * @brief Block @p stream.
+     *
+     * @param stream The stream to block.
+     */
+    explicit StreamBlocker(cuda::stream_ref stream) : stream_{stream} {
+        RAPIDSMPF_CUDA_TRY(cudaLaunchHostFunc(stream_.get(), &wait, &released_));
+    }
+
+    ~StreamBlocker() noexcept {
+        release();
+        std::ignore = cudaStreamSynchronize(stream_.get());
+    }
+
+    StreamBlocker(StreamBlocker const&) = delete;
+    StreamBlocker& operator=(StreamBlocker const&) = delete;
+
+    /// @brief Let the stream continue.
+    void release() noexcept {
+        released_.store(true, std::memory_order_release);
+    }
+
+  private:
+    static void CUDART_CB wait(void* flag) {
+        while (!static_cast<std::atomic<bool>*>(flag)->load(std::memory_order_acquire)) {
+            std::this_thread::yield();
+        }
+    }
+
+    cuda::stream_ref stream_;
+    std::atomic<bool> released_{false};
 };
 
 /**

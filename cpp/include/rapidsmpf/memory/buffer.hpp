@@ -49,6 +49,7 @@ namespace rapidsmpf {
  */
 class Buffer {
     friend class BufferResource;
+    friend class StagingPool;
     friend void buffer_copy(
         std::shared_ptr<Statistics> statistics,
         Buffer& dst,

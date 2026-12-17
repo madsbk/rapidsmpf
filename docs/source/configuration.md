@@ -156,6 +156,24 @@ rapidsmpf::config::Options options{rapidsmpf::config::get_environment_variables(
     the batch's `dropped_spill_event_count`, until the next drain frees space.
     Must not be negative; `0` drops every spill and unspill event.
 
+- **`staging_pool_chunk_size`**
+  - **Environment Variable**: `RAPIDSMPF_STAGING_POOL_CHUNK_SIZE`
+  - **Default**: `16MiB`
+  - **Description**: The size of a staging chunk, and of each buffer of the
+    communication staging pools. All ranks must use the same value. Accepts byte
+    sizes such as `16MiB`.
+
+- **`staging_pool_num_chunks`**
+  - **Environment Variable**: `RAPIDSMPF_STAGING_POOL_NUM_CHUNKS`
+  - **Default**: `0`
+  - **Description**: The number of chunks each of the two communication staging
+    pools holds, one for sending and one for receiving, with one buffer per chunk.
+    Their memory, twice this value times `staging_pool_chunk_size`, is reserved and
+    allocated when the buffer resource is created, in pinned host memory if
+    `pinned_memory` is enabled and it fits, and in host memory otherwise. Creating the
+    buffer resource fails if that memory isn't available. `0` disables the staging
+    pools.
+
 - **`pinned_memory`**
   - **Environment Variable**: `RAPIDSMPF_PINNED_MEMORY`
   - **Default**: `false`

@@ -560,6 +560,14 @@ cdef class BufferResource:
         Maximum number of spill events retained between drains while recording.
         Further events are dropped and reflected in the drained batch's dropped
         spill event count. See the ``max_spill_events`` configuration option.
+    staging_pool_chunk_size
+        The size of a staging chunk, and of each buffer of the communication staging
+        pools, in bytes. All ranks must use the same value. See the
+        ``staging_pool_chunk_size`` configuration option.
+    staging_pool_num_chunks
+        The number of chunks each of the send and the receive communication staging
+        pool holds, one buffer per chunk. Zero disables the pools. See the
+        ``staging_pool_num_chunks`` configuration option.
 
     Notes
     -----
@@ -588,11 +596,17 @@ cdef class BufferResource:
         allow_overbooking_by_default = True,
         max_reservation_events = 1_000_000,
         max_spill_events = 1_000_000,
+        staging_pool_chunk_size = 16 * 2**20,
+        staging_pool_num_chunks = 0,
     ):
         if max_reservation_events < 0:
             raise ValueError("max_reservation_events must not be negative")
         if max_spill_events < 0:
             raise ValueError("max_spill_events must not be negative")
+        if staging_pool_chunk_size <= 0:
+            raise ValueError("staging_pool_chunk_size must be positive")
+        if staging_pool_num_chunks < 0:
+            raise ValueError("staging_pool_num_chunks must not be negative")
         cdef unordered_map[MemoryType, int64_t] _mem_limits
         if memory_limits is not None:
             for mem_type, limit in memory_limits.items():
@@ -649,6 +663,8 @@ cdef class BufferResource:
         )
         cdef size_t cpp_max_reservation_events = <size_t>max_reservation_events
         cdef size_t cpp_max_spill_events = <size_t>max_spill_events
+        cdef size_t cpp_staging_pool_chunk_size = <size_t>staging_pool_chunk_size
+        cdef size_t cpp_staging_pool_num_chunks = <size_t>staging_pool_num_chunks
         cdef optional[cpp_path] cpp_spill_directory
         if spill_directory is not None:
             cpp_spill_directory = cpp_path(<string>os.fsencode(spill_directory))
@@ -667,6 +683,8 @@ cdef class BufferResource:
                 cpp_allow_overbooking,
                 cpp_max_reservation_events,
                 cpp_max_spill_events,
+                cpp_staging_pool_chunk_size,
+                cpp_staging_pool_num_chunks,
             )
         self.spill_manager = SpillManager._create(self)
 
@@ -728,6 +746,8 @@ cdef class BufferResource:
             ),
             max_reservation_events=max_reservation_events_from_options(options),
             max_spill_events=max_spill_events_from_options(options),
+            staging_pool_chunk_size=staging_pool_chunk_size_from_options(options),
+            staging_pool_num_chunks=staging_pool_num_chunks_from_options(options),
         )
 
     def __dealloc__(self):
@@ -897,6 +917,17 @@ cdef class BufferResource:
         The maximum number of retained spill events.
         """
         return deref(self._handle).max_spill_events()
+
+    @property
+    def staging_pool_chunk_size(self):
+        """
+        The size of a staging chunk of the communication staging pools.
+
+        Returns
+        -------
+        The staging chunk size in bytes.
+        """
+        return deref(self._handle).staging_pools().chunk_size()
 
     def memory_available_for_reservation(self, MemoryType mem_type):
         """
@@ -1327,6 +1358,18 @@ cdef extern from "<rapidsmpf/memory/buffer_resource.hpp>" nogil:
         ) except +ex_handler
 
 
+cdef extern from "<rapidsmpf/memory/staging_pool.hpp>" nogil:
+    cdef size_t cpp_staging_pool_chunk_size_from_options \
+        "rapidsmpf::staging_pool_chunk_size_from_options"(
+            cpp_Options options
+        ) except +ex_handler
+
+    cdef size_t cpp_staging_pool_num_chunks_from_options \
+        "rapidsmpf::staging_pool_num_chunks_from_options"(
+            cpp_Options options
+        ) except +ex_handler
+
+
 cdef extern from "<rapidsmpf/disk/disk_resource.hpp>" nogil:
     cdef optional[cpp_path] cpp_spill_dir_from_options \
         "rapidsmpf::spill_dir_from_options"(
@@ -1493,6 +1536,54 @@ def max_spill_events_from_options(Options options not None):
     cdef size_t ret
     with nogil:
         ret = cpp_max_spill_events_from_options(options._handle)
+    return ret
+
+
+def staging_pool_chunk_size_from_options(Options options not None):
+    """
+    Get the ``staging_pool_chunk_size`` parameter from configuration options.
+
+    Parameters
+    ----------
+    options
+        Configuration options.
+
+    Returns
+    -------
+    The size of a staging chunk of the communication staging pools, in bytes.
+
+    Raises
+    ------
+    ValueError
+        If the value is zero or cannot be parsed.
+    """
+    cdef size_t ret
+    with nogil:
+        ret = cpp_staging_pool_chunk_size_from_options(options._handle)
+    return ret
+
+
+def staging_pool_num_chunks_from_options(Options options not None):
+    """
+    Get the ``staging_pool_num_chunks`` parameter from configuration options.
+
+    Parameters
+    ----------
+    options
+        Configuration options.
+
+    Returns
+    -------
+    The number of chunks each of the send and the receive staging pool holds.
+
+    Raises
+    ------
+    ValueError
+        If the value is negative or cannot be parsed.
+    """
+    cdef size_t ret
+    with nogil:
+        ret = cpp_staging_pool_num_chunks_from_options(options._handle)
     return ret
 
 
